@@ -22,6 +22,8 @@ export default {
 const KEEP_BROWSER_ALIVE_IN_SECONDS = 60;
 const TEN_SECONDS = 10000;
 
+type PageResult = { url: string; md: string };
+
 export class Browser {
 	state: DurableObjectState;
 	env: Env;
@@ -51,7 +53,7 @@ export class Browser {
 		const url = new URL(request.url).searchParams.get('url');
 		const enableDetailedResponse = new URL(request.url).searchParams.get('enableDetailedResponse') === 'true';
 		const crawlSubpages = new URL(request.url).searchParams.get('crawlSubpages') === 'true';
-		const contentType = request.headers.get('content-type') === 'application/json' ? 'json' : 'text';
+		const contentType = request.headers.get('content-type')?.toLowerCase().includes('application/json') ? 'json' : 'text';
 		const token = request.headers.get('Authorization')?.replace('Bearer ', '');
 
 		this.token = token ?? '';
@@ -122,12 +124,7 @@ export class Browser {
 			env: this.env,
 		});
 
-		let status = 200;
-		if (md.some((item) => item.md === 'Rate limit exceeded')) {
-			status = 429;
-		}
-
-		return new Response(JSON.stringify(md), { status: status });
+		return this.jsonResponse(md);
 	}
 
 	async processSinglePage(url: string, enableDetailedResponse: boolean, contentType: string) {
@@ -137,17 +134,15 @@ export class Browser {
 			classThis: this,
 			env: this.env,
 		});
-		if (contentType === 'json') {
-			let status = 200;
-			if (md.some((item) => item.md === 'Rate limit exceeded')) {
-				status = 429;
-			}
-			return new Response(JSON.stringify(md), { status: status });
-		} else {
-			return new Response(md[0].md, {
-				status: md[0].md === 'Rate limit exceeded' ? 429 : 200,
-			});
-		}
+		return contentType === 'json' ? this.jsonResponse(md) : new Response(md[0].md, { status: this.statusFor(md) });
+	}
+
+	jsonResponse(results: PageResult[]) {
+		return Response.json(results, { status: this.statusFor(results) });
+	}
+
+	statusFor(results: PageResult[]) {
+		return results.some((item) => item.md === 'Rate limit exceeded') ? 429 : 200;
 	}
 
 	async extractLinks(page: Page, baseUrl: string) {

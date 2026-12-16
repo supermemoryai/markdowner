@@ -6,10 +6,12 @@
 		"deploy": "wrangler deploy",
 		"dev": "wrangler dev",
 		"start": "wrangler dev",
+		"test": "node --test \"test/*.test.mjs\"",
 		"cf-typegen": "wrangler types"
 	},
 	"devDependencies": {
 		"@cloudflare/workers-types": "^4.20240502.0",
+		"esbuild": "^0.17.19",
 		"typescript": "^5.0.4",
 		"wrangler": "^3.53.1"
 	},
