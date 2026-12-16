@@ -53,6 +53,10 @@ function setup({ goto = async () => {}, evaluate = async () => '# Hello', idle =
 	return { get, calls, cache };
 }
 
+const fail = async () => {
+	throw new Error('net::ERR_FAILED');
+};
+
 for (const type of ['application/json', 'application/json; charset=utf-8', 'Application/JSON']) {
 	test(`returns JSON for "${type}"`, async () => {
 		const res = await setup().get('https://example.com', { type });
@@ -64,5 +68,15 @@ for (const type of ['application/json', 'application/json; charset=utf-8', 'Appl
 test('returns plain text by default', async () => {
 	const res = await setup().get('https://example.com');
 	assert.match(res.headers.get('content-type'), /^text\/plain/);
+	assert.equal(await res.text(), '# Hello');
+});
+
+test('URLs longer than the KV key limit work', async () => {
+	const res = await setup().get(`https://example.com/?q=${'a'.repeat(1000)}`);
+	assert.equal(res.status, 200);
+});
+
+test('a failed cache write does not lose the result', async () => {
+	const res = await setup({ put: fail }).get('https://example.com');
 	assert.equal(await res.text(), '# Hello');
 });

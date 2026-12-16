@@ -205,7 +205,7 @@ export class Browser {
 					}
 				}
 
-				const id = url + (enableDetailedResponse ? '-detailed' : '') + (this.llmFilter ? '-llm' : '');
+				const id = await this.cacheKey(url + (enableDetailedResponse ? '-detailed' : '') + (this.llmFilter ? '-llm' : ''));
 				const cached = await env.MD_CACHE.get(id);
 
 				// Special twitter handling
@@ -228,7 +228,7 @@ export class Browser {
 					Time: ${tweet.created_at}, Likes: ${tweet.favorite_count}, Retweets: ${tweet.conversation_count}
 
 					raw: ${JSON.stringify(tweet)}`;
-					await env.MD_CACHE.put(tweetID, tweetMd);
+					await this.cachePut(tweetID, tweetMd);
 
 					return { url, md: tweetMd };
 				}
@@ -252,10 +252,25 @@ Output:\`\`\`markdown\n`,
 					md = answer.response;
 				}
 
-				await env.MD_CACHE.put(id, md, { expirationTtl: 3600 });
+				await this.cachePut(id, md, { expirationTtl: 3600 });
 				return { url, md };
 			}),
 		);
+	}
+
+	// KV rejects keys over 512 bytes, which long URLs easily exceed
+	async cacheKey(id: string) {
+		const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(id));
+		return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
+	}
+
+	// KV also rejects more than one write per second to a key; that should not lose the result
+	async cachePut(key: string, value: string, options?: KVNamespacePutOptions) {
+		try {
+			await this.env.MD_CACHE.put(key, value, options);
+		} catch (e) {
+			console.error(`Browser DO: Could not write to cache. Error: ${e}`);
+		}
 	}
 
 	async fetchAndProcessPage(url: string, enableDetailedResponse: boolean): Promise<string> {
