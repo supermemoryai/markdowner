@@ -52,6 +52,8 @@ url (string) -> The website URL to convert into markdown.
 Add `Content-Type: text/plain` in headers for plain text response.
 Add `Content-Type: application/json` in headers for JSON response.
 
+If a page can't be converted, the response status is `502` and `md` holds the reason. In JSON responses that entry also has `"error": true`; a crawl only returns `502` when every page failed.
+
 ## Tech
 
 Under the hood, Markdowner utilises Cloudflare's [Browser rendering](https://developers.cloudflare.com/browser-rendering/) and [Durable objects](https://developers.cloudflare.com/durable-objects/) to spin up browser instances and then convert it to markdown using Turndown.
