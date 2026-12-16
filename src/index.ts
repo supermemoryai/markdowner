@@ -96,11 +96,14 @@ export class Browser {
 						return false;
 					}
 
-					const sessions = await puppeteer.sessions(this.env.MYBROWSER);
-
-					for (const session of sessions) {
-						const b = await puppeteer.connect(this.env.MYBROWSER, session.sessionId);
-						await b.close();
+					// Best effort: connecting throws if another worker is already attached to the session
+					try {
+						const sessions = await puppeteer.sessions(this.env.MYBROWSER);
+						await Promise.allSettled(
+							sessions.map(async (session) => (await puppeteer.connect(this.env.MYBROWSER, session.sessionId)).close()),
+						);
+					} catch (e) {
+						console.error(`Browser DO: Could not list browser sessions. Error: ${e}`);
 					}
 
 					console.log(`Retrying to start browser instance. Retries left: ${retries}`);

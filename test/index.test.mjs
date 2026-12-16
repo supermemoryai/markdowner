@@ -135,3 +135,15 @@ test('a page that hangs is closed at the deadline', async (t) => {
 	assert.match(await res.text(), /Timed out/);
 	assert.equal(calls.at(-1), 'close');
 });
+
+test('recovers when stale browser sessions cannot be closed', async () => {
+	const { get } = setup();
+	const { launch } = puppeteerStub;
+	let attempts = 0;
+	Object.assign(puppeteerStub, {
+		launch: async () => (++attempts === 1 ? fail() : launch()),
+		sessions: async () => [{ sessionId: 'busy' }],
+		connect: fail,
+	});
+	assert.equal((await get('https://example.com')).status, 200);
+});
