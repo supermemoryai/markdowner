@@ -12,5 +12,8 @@
 		"@cloudflare/workers-types": "^4.20240502.0",
 		"typescript": "^5.0.4",
 		"wrangler": "^3.53.1"
+	},
+	"dependencies": {
+		"@cloudflare/puppeteer": "^1.4.0"
 	}
 }

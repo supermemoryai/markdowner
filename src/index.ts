@@ -1,5 +1,4 @@
-import puppeteer from '@cloudflare/puppeteer';
-import { Tweet } from 'react-tweet/api';
+import puppeteer, { type Browser as PuppeteerBrowser, type Page } from '@cloudflare/puppeteer';
 import { html } from './response';
 
 export default {
@@ -28,7 +27,7 @@ export class Browser {
 	env: Env;
 	keptAliveInSeconds: number;
 	storage: DurableObjectStorage;
-	browser: puppeteer.Browser | undefined;
+	browser: PuppeteerBrowser | undefined;
 	request: Request | undefined;
 	llmFilter: boolean;
 	token = '';
@@ -151,7 +150,7 @@ export class Browser {
 		}
 	}
 
-	async extractLinks(page: puppeteer.Page, baseUrl: string) {
+	async extractLinks(page: Page, baseUrl: string) {
 		return await page.evaluate((baseUrl) => {
 			return Array.from(document.querySelectorAll('a'))
 				.map((link) => (link as { href: string }).href)
