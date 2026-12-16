@@ -71,6 +71,35 @@ test('returns plain text by default', async () => {
 	assert.equal(await res.text(), '# Hello');
 });
 
+test('a page that fails to load is a 502, is closed and is not cached', async () => {
+	const { get, calls, cache } = setup({ goto: fail });
+	const res = await get('https://example.com');
+	assert.equal(res.status, 502);
+	assert.match(await res.text(), /ERR_FAILED/);
+	assert.equal(calls.at(-1), 'close');
+	assert.equal(cache.size, 0);
+});
+
+test('one failed subpage does not fail the crawl', async () => {
+	const links = ['https://example.com/ok', 'https://example.com/bad'];
+	const { get } = setup({
+		goto: async (url) => url.endsWith('/bad') && fail(),
+		evaluate: async (_, arg) => (typeof arg === 'string' ? links : '# Hello'),
+	});
+	const res = await get('https://example.com', { type: 'application/json', query: '&crawlSubpages=true' });
+	assert.equal(res.status, 200);
+	const [ok, bad] = await res.json();
+	assert.deepEqual(ok, { url: links[0], md: '# Hello' });
+	assert.equal(bad.url, links[1]);
+	assert.equal(bad.error, true);
+});
+
+test('a crawl whose base page fails is a 502', async () => {
+	const res = await setup({ goto: fail }).get('https://example.com', { type: 'application/json', query: '&crawlSubpages=true' });
+	assert.equal(res.status, 502);
+	assert.equal((await res.json())[0].error, true);
+});
+
 test('URLs longer than the KV key limit work', async () => {
 	const res = await setup().get(`https://example.com/?q=${'a'.repeat(1000)}`);
 	assert.equal(res.status, 200);

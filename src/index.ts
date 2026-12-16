@@ -22,7 +22,7 @@ export default {
 const KEEP_BROWSER_ALIVE_IN_SECONDS = 60;
 const TEN_SECONDS = 10000;
 
-type PageResult = { url: string; md: string };
+type PageResult = { url: string; md: string; error?: true };
 
 export class Browser {
 	state: DurableObjectState;
@@ -111,10 +111,12 @@ export class Browser {
 	}
 
 	async crawlSubpages(baseUrl: string, enableDetailedResponse: boolean, contentType: string) {
-		const page = await this.browser!.newPage();
-		await page.goto(baseUrl);
-		const links = await this.extractLinks(page, baseUrl);
-		await page.close();
+		let links: string[];
+		try {
+			links = await this.withPage(baseUrl, (page) => this.extractLinks(page, baseUrl));
+		} catch (e) {
+			return this.jsonResponse([this.failedResult(baseUrl, e)]);
+		}
 
 		const uniqueLinks = Array.from(new Set(links)).splice(0, 10);
 		const md = await this.getWebsiteMarkdown({
@@ -141,8 +143,15 @@ export class Browser {
 		return Response.json(results, { status: this.statusFor(results) });
 	}
 
+	// A crawl with some failed subpages is still a 200; the failed entries carry `error: true`.
 	statusFor(results: PageResult[]) {
-		return results.some((item) => item.md === 'Rate limit exceeded') ? 429 : 200;
+		if (results.some((item) => item.md === 'Rate limit exceeded')) return 429;
+		return results.length > 0 && results.every((item) => item.error) ? 502 : 200;
+	}
+
+	failedResult(url: string, e: unknown): PageResult {
+		console.error(`Browser DO: Could not process ${url}. Error: ${e}`);
+		return { url, md: `Failed to process page: ${e instanceof Error ? e.message : e}`, error: true };
 	}
 
 	async extractLinks(page: Page, baseUrl: string) {
@@ -184,16 +193,16 @@ export class Browser {
 		enableDetailedResponse: boolean;
 		classThis: Browser;
 		env: Env;
-	}) {
+	}): Promise<PageResult[]> {
 		classThis.keptAliveInSeconds = 0;
 
 		const isBrowserActive = await this.ensureBrowser();
 
 		if (!isBrowserActive) {
-			return [{ url: urls[0], md: 'Could not start browser instance' }];
+			return [{ url: urls[0], md: 'Could not start browser instance', error: true }];
 		}
 
-		return await Promise.all(
+		const results = await Promise.allSettled(
 			urls.map(async (url) => {
 				const ip = this.request?.headers.get('cf-connecting-ip');
 
@@ -249,6 +258,7 @@ Input: ${md}
 Output:\`\`\`markdown\n`,
 					})) as { response: string };
 
+					if (!answer.response) throw new Error('LLM filter returned an empty response');
 					md = answer.response;
 				}
 
@@ -256,6 +266,9 @@ Output:\`\`\`markdown\n`,
 				return { url, md };
 			}),
 		);
+
+		// One bad page must not take down the request, or the rest of a crawl
+		return results.map((result, i) => (result.status === 'fulfilled' ? result.value : this.failedResult(urls[i], result.reason)));
 	}
 
 	// KV rejects keys over 512 bytes, which long URLs easily exceed
@@ -273,57 +286,42 @@ Output:\`\`\`markdown\n`,
 		}
 	}
 
-	async fetchAndProcessPage(url: string, enableDetailedResponse: boolean): Promise<string> {
+	// Opens `url`, runs `fn` on it and always closes the page.
+	async withPage<T>(url: string, fn: (page: Page) => Promise<T>): Promise<T> {
 		const page = await this.browser!.newPage();
-		await page.goto(url, { waitUntil: 'networkidle0' });
-		const md = await page.evaluate((enableDetailedResponse) => {
-			function extractArticleMarkdown() {
-				const readabilityScript = document.createElement('script');
-				readabilityScript.src = 'https://unpkg.com/@mozilla/readability/Readability.js';
-				document.head.appendChild(readabilityScript);
+		try {
+			await page.goto(url, { waitUntil: 'networkidle0' });
+			return await fn(page);
+		} finally {
+			await page.close().catch(() => {});
+		}
+	}
 
-				const turndownScript = document.createElement('script');
-				turndownScript.src = 'https://unpkg.com/turndown/dist/turndown.js';
-				document.head.appendChild(turndownScript);
+	async fetchAndProcessPage(url: string, enableDetailedResponse: boolean): Promise<string> {
+		return this.withPage(url, async (page) => {
+			await Promise.all([
+				page.addScriptTag({ url: 'https://unpkg.com/@mozilla/readability/Readability.js' }),
+				page.addScriptTag({ url: 'https://unpkg.com/turndown/dist/turndown.js' }),
+			]);
 
-				let md = 'no content';
+			return page.evaluate((enableDetailedResponse): string => {
+				// Readability instance with the current document
+				const reader = new Readability(document.cloneNode(true), {
+					charThreshold: 0,
+					keepClasses: true,
+					nbTopCandidates: 500,
+				});
 
-				// Wait for the libraries to load
-				md = Promise.all([
-					new Promise((resolve) => (readabilityScript.onload = resolve)),
-					new Promise((resolve) => (turndownScript.onload = resolve)),
-				]).then(() => {
-					// Readability instance with the current document
-					const reader = new Readability(document.cloneNode(true), {
-						charThreshold: 0,
-						keepClasses: true,
-						nbTopCandidates: 500,
-					});
+				// Parse the article content, null if the page has none
+				const article = reader.parse();
 
-					// Parse the article content
-					const article = reader.parse();
+				const documentWithoutScripts = document.cloneNode(true);
+				documentWithoutScripts.querySelectorAll('script, style, iframe, noscript').forEach((browserItem: any) => browserItem.remove());
 
-					// Turndown instance to convert HTML to Markdown
-					const turndownService = new TurndownService();
-
-					let documentWithoutScripts = document.cloneNode(true);
-					documentWithoutScripts.querySelectorAll('script').forEach((browserItem: any) => browserItem.remove());
-					documentWithoutScripts.querySelectorAll('style').forEach((browserItem: any) => browserItem.remove());
-					documentWithoutScripts.querySelectorAll('iframe').forEach((browserItem: any) => browserItem.remove());
-					documentWithoutScripts.querySelectorAll('noscript').forEach((browserItem: any) => browserItem.remove());
-
-					// article content to Markdown
-					const markdown = turndownService.turndown(enableDetailedResponse ? documentWithoutScripts : article.content);
-
-					return markdown;
-				}) as unknown as string;
-
-				return md;
-			}
-			return extractArticleMarkdown();
-		}, enableDetailedResponse);
-		await page.close();
-		return md;
+				// Article content to Markdown, falling back to the whole page
+				return new TurndownService().turndown(enableDetailedResponse || !article?.content ? documentWithoutScripts : article.content);
+			}, enableDetailedResponse);
+		});
 	}
 
 	buildHelpResponse() {
