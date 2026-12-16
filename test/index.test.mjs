@@ -109,3 +109,29 @@ test('a failed cache write does not lose the result', async () => {
 	const res = await setup({ put: fail }).get('https://example.com');
 	assert.equal(await res.text(), '# Hello');
 });
+
+test('bypasses CSP before navigating', async () => {
+	const { get, calls } = setup();
+	await get('https://example.com');
+	assert.deepEqual(calls, ['bypassCSP true', 'goto', 'close']);
+});
+
+test('a page that never goes idle is still converted', async () => {
+	const goto = async (_, options) => options?.waitUntil?.startsWith('networkidle') && fail();
+	const res = await setup({ goto, idle: fail }).get('https://example.com');
+	assert.equal(await res.text(), '# Hello');
+});
+
+test('a page that hangs is closed at the deadline', async (t) => {
+	t.mock.timers.enable({ apis: ['setTimeout'] });
+	let reached;
+	const hanging = new Promise((resolve) => (reached = resolve));
+	const { get, calls } = setup({ evaluate: () => (reached(), new Promise(() => {})) });
+	const pending = get('https://example.com');
+	await hanging;
+	t.mock.timers.tick(60000);
+	const res = await pending;
+	assert.equal(res.status, 502);
+	assert.match(await res.text(), /Timed out/);
+	assert.equal(calls.at(-1), 'close');
+});

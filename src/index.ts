@@ -21,6 +21,7 @@ export default {
 
 const KEEP_BROWSER_ALIVE_IN_SECONDS = 60;
 const TEN_SECONDS = 10000;
+const PAGE_DEADLINE = 60000;
 
 type PageResult = { url: string; md: string; error?: true };
 
@@ -286,13 +287,27 @@ Output:\`\`\`markdown\n`,
 		}
 	}
 
-	// Opens `url`, runs `fn` on it and always closes the page.
+	// Opens `url`, runs `fn` on it and always closes the page, giving up after PAGE_DEADLINE.
 	async withPage<T>(url: string, fn: (page: Page) => Promise<T>): Promise<T> {
 		const page = await this.browser!.newPage();
+		let timer: ReturnType<typeof setTimeout> | undefined;
+
+		const run = async () => {
+			// Sites with a strict Content-Security-Policy would otherwise block the scripts we inject
+			await page.setBypassCSP(true);
+			await page.goto(url, { waitUntil: 'domcontentloaded' });
+			// Pages that poll or stream never go idle, so use whatever has rendered by then
+			await page.waitForNetworkIdle({ timeout: TEN_SECONDS }).catch(() => {});
+			return fn(page);
+		};
+		const deadline = new Promise<never>((_, reject) => {
+			timer = setTimeout(() => reject(new Error(`Timed out after ${PAGE_DEADLINE} ms`)), PAGE_DEADLINE);
+		});
+
 		try {
-			await page.goto(url, { waitUntil: 'networkidle0' });
-			return await fn(page);
+			return await Promise.race([run(), deadline]);
 		} finally {
+			clearTimeout(timer);
 			await page.close().catch(() => {});
 		}
 	}
